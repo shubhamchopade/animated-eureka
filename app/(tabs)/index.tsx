@@ -1,98 +1,178 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import React, { useRef, useState } from "react";
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+import DeviceList from "@/components/device-list";
+import DeviceWebView from "@/components/device-webview";
+import QRScanner, { QRData } from "@/components/qr-scanner";
+import { Device, database } from "@/utils/database";
+
+type ViewMode = "devices" | "scanner" | "webview";
 
 export default function HomeScreen() {
-  return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+  const [viewMode, setViewMode] = useState<ViewMode>("devices");
+  const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const processingRef = useRef<boolean>(false);
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
-  );
+  const handleScan = async (qrData: QRData) => {
+    // Prevent concurrent processing
+    if (processingRef.current) {
+      console.log("Already processing a scan, ignoring duplicate");
+      return;
+    }
+
+    // Set processing flag
+    processingRef.current = true;
+
+    try {
+      // Always ensure we're on the devices screen first
+      setViewMode("devices");
+
+      const { name, url, port } = qrData;
+
+      // Check if device already exists
+      const exists = await database.deviceExists(url, port);
+
+      if (exists) {
+        // Camera is already closed, now show the alert
+        Alert.alert(
+          "Device Already Exists",
+          "This device has already been added."
+        );
+        return;
+      }
+
+      // Add device to database
+      const deviceId = await database.addDevice({ name, url, port });
+      console.log(`Device added with ID: ${deviceId}`);
+
+      // Refresh device list immediately
+      setRefreshTrigger((prev) => prev + 1);
+
+      // Camera is already closed, now show success alert
+      Alert.alert("Device Added", `Successfully added ${name}`);
+    } catch (error) {
+      console.error("Error handling device:", error);
+      Alert.alert("Error", "Failed to process device. Please try again.");
+    } finally {
+      // Clear processing flag after a short delay to prevent race conditions
+      setTimeout(() => {
+        processingRef.current = false;
+      }, 1000);
+    }
+  };
+
+  const handleDeviceSelect = (device: Device) => {
+    setSelectedDevice(device);
+    changeViewMode("webview");
+  };
+
+  const handleDeviceDelete = (deletedDeviceId: number) => {
+    console.log(`Device deleted with ID: ${deletedDeviceId}`);
+
+    // If the currently selected device is the one being deleted, clear it from memory
+    if (selectedDevice && selectedDevice.id === deletedDeviceId) {
+      setSelectedDevice(null);
+      // If we're currently viewing this device, return to device list
+      if (viewMode === "webview") {
+        changeViewMode("devices");
+      }
+    }
+
+    // Force a refresh of the device list
+    setRefreshTrigger((prev) => prev + 1);
+  };
+
+  // Function to safely change view mode, ensuring cleanup
+  const changeViewMode = (newMode: ViewMode) => {
+    // If we're moving away from a view, perform any necessary cleanup
+    if (viewMode === "webview" && newMode !== "webview") {
+      // Clean up webview state if needed
+    } else if (viewMode === "scanner" && newMode !== "scanner") {
+      // Clean up scanner state if needed
+    }
+
+    // Set the new view mode
+    setViewMode(newMode);
+  };
+
+  const renderContent = () => {
+    // Clear existing content and render only the current view
+    switch (viewMode) {
+      case "scanner":
+        return (
+          <View style={styles.fullScreenContainer} key="scanner-view">
+            <QRScanner
+              onClose={() => changeViewMode("devices")}
+              onScan={handleScan}
+            />
+          </View>
+        );
+
+      case "webview":
+        return selectedDevice ? (
+          <View style={styles.fullScreenContainer} key="webview-view">
+            <DeviceWebView
+              device={selectedDevice}
+              onClose={() => changeViewMode("devices")}
+            />
+          </View>
+        ) : null;
+
+      default:
+        return (
+          <View style={styles.container} key="devices-view">
+            <DeviceList
+              onDeviceSelect={handleDeviceSelect}
+              onDeviceDelete={handleDeviceDelete}
+              refreshTrigger={refreshTrigger}
+            />
+            {/* Floating Action Button */}
+            <TouchableOpacity
+              style={styles.fab}
+              onPress={() => changeViewMode("scanner")}
+            >
+              <Text style={styles.fabIcon}>📷</Text>
+            </TouchableOpacity>
+          </View>
+        );
+    }
+  };
+
+  return renderContent();
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  container: {
+    flex: 1,
   },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
-  },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
+  fullScreenContainer: {
+    flex: 1,
+    position: "absolute",
+    top: 0,
     left: 0,
-    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    zIndex: 1000,
+  },
+  fab: {
+    position: "absolute",
+    width: 60,
+    height: 60,
+    alignItems: "center",
+    justifyContent: "center",
+    right: 20,
+    bottom: 30,
+    backgroundColor: "#007AFF",
+    borderRadius: 30,
+    elevation: 8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+  },
+  fabIcon: {
+    fontSize: 24,
+    color: "white",
   },
 });
